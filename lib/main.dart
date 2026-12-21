@@ -326,6 +326,33 @@ class _BmsHomePageState extends State<BmsHomePage> {
     });
 
     try {
+      // iOS'un Bluetooth durumunu "on" yapmasını bekle (CBManagerStateUnknown hatasını önler)
+      final adapterState = await FlutterBluePlus.adapterState
+          .where((s) =>
+              s == BluetoothAdapterState.on ||
+              s == BluetoothAdapterState.off ||
+              s == BluetoothAdapterState.unauthorized)
+          .first
+          .timeout(
+            const Duration(seconds: 5),
+            onTimeout: () => BluetoothAdapterState.unknown,
+          );
+
+      if (adapterState != BluetoothAdapterState.on) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                adapterState == BluetoothAdapterState.unauthorized
+                    ? 'Bluetooth izni reddedilmiş. Ayarlar > AGL Savunma bölümünden izin verin.'
+                    : 'Bluetooth henüz hazır değil veya kapalı. Lütfen iPhone Bluetooth ayarını açın.',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+
       await FlutterBluePlus.startScan(timeout: const Duration(seconds: 8));
       scanSubscription?.cancel();
       scanSubscription = FlutterBluePlus.scanResults.listen((results) async {
