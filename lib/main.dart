@@ -291,7 +291,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
   bool isConnected = false;
   bool isJkBms = false;
   String connectedDeviceName = 'Bağlı Değil';
-  String detectedBmsType = 'Bekleniyor (FF00 / FFE0)';
+  String detectedBmsType = 'Bekleniyor';
 
   BluetoothDevice? connectedDevice;
   BluetoothCharacteristic? notifyChar;
@@ -422,7 +422,6 @@ class _BmsHomePageState extends State<BmsHomePage> {
       BluetoothCharacteristic? foundNotify;
       BluetoothCharacteristic? foundWrite;
       bool detectedJk = hintJk;
-      final List<String> debugChars = [];
 
       for (final s in services) {
         final suuid = s.uuid.toString().toLowerCase();
@@ -431,13 +430,6 @@ class _BmsHomePageState extends State<BmsHomePage> {
           for (final c in s.characteristics) {
             final props = c.properties;
             final cuuid = c.uuid.toString().toLowerCase();
-            final pList = [
-              if (props.read) 'R',
-              if (props.write || props.writeWithoutResponse) 'W',
-              if (props.notify) 'N',
-              if (props.indicate) 'I',
-            ].join('');
-            debugChars.add('$cuuid($pList)');
 
             if (foundNotify == null && (props.notify || props.indicate)) {
               foundNotify = c;
@@ -481,17 +473,21 @@ class _BmsHomePageState extends State<BmsHomePage> {
       }
 
       if (!mounted) return;
+      final rawName =
+          device.platformName.isNotEmpty ? device.platformName : '0000';
+      final digits = rawName.replaceAll(RegExp(r'[^0-9]'), '');
+      final code = digits.length >= 4
+          ? digits.substring(digits.length - 4)
+          : (digits.isNotEmpty ? digits : rawName.toUpperCase());
+
       setState(() {
         connectedDevice = device;
         isConnected = true;
         isJkBms = detectedJk;
         notifyChar = foundNotify;
         writeChar = foundWrite;
-        connectedDeviceName =
-            device.platformName.isNotEmpty ? device.platformName : 'AGL BMS';
-        detectedBmsType = debugChars.isNotEmpty
-            ? debugChars.join(' ')
-            : (detectedJk ? 'JK BMS (FFE0)' : 'XR/JBD BMS (FF00)');
+        connectedDeviceName = 'AGLSmartBattPack-$code';
+        detectedBmsType = detectedJk ? 'JK BMS' : 'AGL Smart BMS';
       });
 
       // XR/JBD için 2 saniyede bir canlı veri sorgusu gönder
@@ -691,21 +687,20 @@ class _BmsHomePageState extends State<BmsHomePage> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Cihaz: $connectedDeviceName',
-                    style: const TextStyle(color: Colors.white70, fontSize: 13),
-                  ),
-                  const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      detectedBmsType,
-                      style: const TextStyle(
-                        color: Color(0xFF38BDF8),
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      'Cihaz: $connectedDeviceName',
+                      style: const TextStyle(color: Colors.white70, fontSize: 13),
                       overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.right,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    detectedBmsType,
+                    style: const TextStyle(
+                      color: Color(0xFF38BDF8),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
