@@ -353,6 +353,19 @@ class _BmsHomePageState extends State<BmsHomePage> {
         return;
       }
 
+      // 1. Önce iOS'un zaten bağlı olduğu cihazları kontrol et (FF00 / FFE0)
+      final connectedList = await FlutterBluePlus.systemDevices([
+        Guid('ff00'),
+        Guid('ffe0'),
+      ]);
+      if (connectedList.isNotEmpty) {
+        final dev = connectedList.first;
+        final isJk = dev.platformName.toUpperCase().contains('JK');
+        await _connectToDevice(dev, isJk);
+        return;
+      }
+
+      // 2. Bağlı cihaz yoksa normal tarama başlat
       await FlutterBluePlus.startScan(timeout: const Duration(seconds: 8));
       scanSubscription?.cancel();
       scanSubscription = FlutterBluePlus.scanResults.listen((results) async {
@@ -409,22 +422,38 @@ class _BmsHomePageState extends State<BmsHomePage> {
       BluetoothCharacteristic? foundNotify;
       BluetoothCharacteristic? foundWrite;
       bool detectedJk = hintJk;
+      final List<String> debugChars = [];
 
       for (final s in services) {
         final suuid = s.uuid.toString().toLowerCase();
-        if (suuid.contains('ff00')) {
-          detectedJk = false;
+        if (suuid.contains('ff00') || suuid.contains('ffe0')) {
+          detectedJk = suuid.contains('ffe0');
           for (final c in s.characteristics) {
+            final props = c.properties;
             final cuuid = c.uuid.toString().toLowerCase();
-            if (cuuid.contains('ff01')) foundNotify = c;
-            if (cuuid.contains('ff02')) foundWrite = c;
-          }
-        } else if (suuid.contains('ffe0')) {
-          detectedJk = true;
-          for (final c in s.characteristics) {
-            final cuuid = c.uuid.toString().toLowerCase();
-            if (cuuid.contains('ffe1')) {
+            final pList = [
+              if (props.read) 'R',
+              if (props.write || props.writeWithoutResponse) 'W',
+              if (props.notify) 'N',
+              if (props.indicate) 'I',
+            ].join('');
+            debugChars.add('$cuuid($pList)');
+
+            if (foundNotify == null && (props.notify || props.indicate)) {
               foundNotify = c;
+            }
+            if (foundWrite == null &&
+                (props.write || props.writeWithoutResponse)) {
+              foundWrite = c;
+            }
+
+            // Eğer özellikler boş gelirse eski UUID eşleşmesine düş
+            if (foundNotify == null &&
+                (cuuid.contains('ff01') || cuuid.contains('ffe1'))) {
+              foundNotify = c;
+            }
+            if (foundWrite == null &&
+                (cuuid.contains('ff02') || cuuid.contains('ffe1'))) {
               foundWrite = c;
             }
           }
@@ -432,7 +461,6 @@ class _BmsHomePageState extends State<BmsHomePage> {
       }
 
       if (foundNotify != null) {
-        await foundNotify.setNotifyValue(true);
         notifySubscription?.cancel();
         notifySubscription = foundNotify.onValueReceived.listen((data) {
           if (detectedJk) {
@@ -441,6 +469,15 @@ class _BmsHomePageState extends State<BmsHomePage> {
             _handleJbdData(data);
           }
         });
+        // iOS'ta apple-code: 10 hatası bağlantıyı koparmasın
+        try {
+          if (foundNotify.properties.notify ||
+              foundNotify.properties.indicate) {
+            await foundNotify.setNotifyValue(true);
+          }
+        } catch (e) {
+          debugPrint('setNotifyValue uyarısı (göz ardı edildi): $e');
+        }
       }
 
       if (!mounted) return;
@@ -452,7 +489,9 @@ class _BmsHomePageState extends State<BmsHomePage> {
         writeChar = foundWrite;
         connectedDeviceName =
             device.platformName.isNotEmpty ? device.platformName : 'AGL BMS';
-        detectedBmsType = detectedJk ? 'JK BMS (FFE0)' : 'XR/JBD BMS (FF00)';
+        detectedBmsType = debugChars.isNotEmpty
+            ? debugChars.join(' ')
+            : (detectedJk ? 'JK BMS (FFE0)' : 'XR/JBD BMS (FF00)');
       });
 
       // XR/JBD için 2 saniyede bir canlı veri sorgusu gönder
@@ -652,12 +691,17 @@ class _BmsHomePageState extends State<BmsHomePage> {
                     'Cihaz: $connectedDeviceName',
                     style: const TextStyle(color: Colors.white70, fontSize: 13),
                   ),
-                  Text(
-                    detectedBmsType,
-                    style: const TextStyle(
-                      color: Color(0xFF38BDF8),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      detectedBmsType,
+                      style: const TextStyle(
+                        color: Color(0xFF38BDF8),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
                     ),
                   ),
                 ],
