@@ -285,7 +285,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
   double cellTempC = 0.0; // Hücre Sıcaklığı (Temp sensor 2) (°C)
   double boxTempC = 0.0; // Genel Sıcaklık (Temp sensor 3) (°C)
   int soh = 100; // Batarya Sağlığı (%)
-  bool powerOutputEnabled = true; // Gücü Aç / Kapa
+  bool powerOutputEnabled = true; // Güç Giriş / Çıkış Aç / Kapa
 
   bool isScanning = false;
   bool isConnected = false;
@@ -553,6 +553,13 @@ class _BmsHomePageState extends State<BmsHomePage> {
 
         final v = rawVoltage / 100.0;
         final a = rawCurrent / 100.0;
+        final dischargeOn = (mosByte & 0x02) != 0; // Bit 1: Discharge MOS
+        final chargeOn = (mosByte & 0x01) != 0; // Bit 0: Charge MOS
+
+        // Şarj akımı varsa (a > 0.2A) ve MOSFET'lerden biri kapalıysa ikisini de aç
+        if (a > 0.2 && (!dischargeOn || !chargeOn)) {
+          _togglePower(true);
+        }
 
         if (mounted) {
           setState(() {
@@ -562,7 +569,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
             soc = rawSoc.clamp(0, 100);
             cellTempC = tCell;
             boxTempC = tBox;
-            powerOutputEnabled = (mosByte & 0x02) != 0; // Bit 1: Discharge MOS
+            powerOutputEnabled = dischargeOn && chargeOn;
           });
         }
       }
@@ -576,15 +583,15 @@ class _BmsHomePageState extends State<BmsHomePage> {
     debugPrint('JK RX (${chunk.length} bayt)');
   }
 
-  // Güç Çıkışını (Discharge MOS) Aç / Kapat
+  // Güç Giriş / Çıkış (Charge + Discharge MOS) Aç / Kapat
   Future<void> _togglePower(bool value) async {
     setState(() {
       powerOutputEnabled = value;
     });
 
     if (isConnected && !isJkBms && writeChar != null) {
-      // JBD/XR MOS Kontrol: 0x00 ikisi açık, 0x02 sadece deşarj kapalı
-      final mosValue = value ? 0x00 : 0x02;
+      // JBD/XR MOS Kontrol: 0x00 ikisi açık, 0x03 ikisi kapalı (giriş + çıkış)
+      final mosValue = value ? 0x00 : 0x03;
       final checksum = (0x10000 - (0xE1 + 0x02 + 0x00 + mosValue)) & 0xFFFF;
       final cmd = [
         0xDD, 0x5A, 0xE1, 0x02, 0x00, mosValue,
@@ -599,7 +606,9 @@ class _BmsHomePageState extends State<BmsHomePage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            value ? 'Batarya çıkışı AÇILDI' : 'Batarya çıkışı KAPATILDI',
+            value
+                ? 'Batarya güç giriş/çıkışı AÇILDI'
+                : 'Batarya güç giriş/çıkışı KAPATILDI',
           ),
           duration: const Duration(seconds: 2),
         ),
@@ -824,7 +833,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            'Güç Çıkışı',
+                            'Güç Giriş / Çıkış',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.bold,
