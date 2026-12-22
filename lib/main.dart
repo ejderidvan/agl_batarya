@@ -282,8 +282,8 @@ class _BmsHomePageState extends State<BmsHomePage> {
   double voltageV = 0.0; // Toplam Voltaj (V)
   double currentA = 0.0; // Akım (A)
   double powerW = 0.0; // Güç (W)
-  double cellTempC = 0.0; // Hücre Sıcaklığı (°C)
-  double boxTempC = 0.0; // Kutu / MOS Sıcaklığı (°C)
+  double cellTempC = 0.0; // Hücre Sıcaklığı (Temp sensor 2) (°C)
+  double boxTempC = 0.0; // Genel Sıcaklık (Temp sensor 3) (°C)
   int soh = 100; // Batarya Sağlığı (%)
   bool powerOutputEnabled = true; // Gücü Aç / Kapa
 
@@ -542,13 +542,17 @@ class _BmsHomePageState extends State<BmsHomePage> {
         final mosByte = bytes[24];
         final ntcCount = bytes[26];
 
-        double t1 = cellTempC;
-        double t2 = boxTempC;
-        if (ntcCount >= 1 && bytes.length > 28) {
-          t1 = (bd.getUint16(27, Endian.big) - 2731) / 10.0;
-        }
+        double tCell = cellTempC;
+        double tBox = boxTempC;
+
+        // Temp. sensor 1 -> bytes 27-28 (boş/0°C olduğu için atlanıyor)
+        // Temp. sensor 2 -> bytes 29-30 (Hücre Sıcaklığı)
         if (ntcCount >= 2 && bytes.length > 30) {
-          t2 = (bd.getUint16(29, Endian.big) - 2731) / 10.0;
+          tCell = (bd.getUint16(29, Endian.big) - 2731) / 10.0;
+        }
+        // Temp. sensor 3 -> bytes 31-32 (Genel Sıcaklık)
+        if (ntcCount >= 3 && bytes.length > 32) {
+          tBox = (bd.getUint16(31, Endian.big) - 2731) / 10.0;
         }
 
         final v = rawVoltage / 100.0;
@@ -560,8 +564,8 @@ class _BmsHomePageState extends State<BmsHomePage> {
             currentA = a;
             powerW = (v * a).abs();
             soc = rawSoc.clamp(0, 100);
-            cellTempC = t1;
-            boxTempC = t2;
+            cellTempC = tCell;
+            boxTempC = tBox;
             powerOutputEnabled = (mosByte & 0x02) != 0; // Bit 1: Discharge MOS
           });
         }
@@ -789,7 +793,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
                   color: const Color(0xFF38BDF8),
                 ),
                 _metricCard(
-                  title: 'Kutu Sıcaklığı',
+                  title: 'Genel Sıcaklık',
                   value: '${boxTempC.toStringAsFixed(1)} °C',
                   icon: Icons.device_thermostat_rounded,
                   color: Colors.orangeAccent,
