@@ -284,12 +284,15 @@ class _BmsHomePageState extends State<BmsHomePage> {
   double powerW = 0.0; // Güç (W)
   double cellTempC = 0.0; // Hücre Sıcaklığı (Temp sensor 2) (°C)
   double boxTempC = 0.0; // Genel Sıcaklık (Temp sensor 3) (°C)
-  int soh = 100; // Batarya Sağlığı (%)
-  bool powerOutputEnabled = true; // Güç Giriş / Çıkış Aç / Kapa
+  int soh = 0; // Batarya Sağlığı (%) - Bağlı değilken %0
+  int cycleCount = 0; // Döngü Sayısı
+  bool showCycleCount = false; // Batarya sağlığı / Döngü sayısı toggle
+  bool powerOutputEnabled = false; // Bağlı değilken kapalı başlar
 
   bool isScanning = false;
   bool isConnected = false;
   bool isJkBms = false;
+  bool _isConnecting = false; // Çift bağlanma / tarama çakışma kilidi
   String connectedDeviceName = 'Bağlı Değil';
   String detectedBmsType = 'Bekleniyor';
 
@@ -297,6 +300,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
   BluetoothCharacteristic? notifyChar;
   BluetoothCharacteristic? writeChar;
   StreamSubscription<List<ScanResult>>? scanSubscription;
+  StreamSubscription<bool>? isScanningSubscription;
   StreamSubscription<List<int>>? notifySubscription;
   StreamSubscription<BluetoothConnectionState>? connStateSubscription;
   Timer? pollTimer;
@@ -305,17 +309,56 @@ class _BmsHomePageState extends State<BmsHomePage> {
   final List<int> _rxBuffer = [];
 
   @override
+  void initState() {
+    super.initState();
+    isScanningSubscription = FlutterBluePlus.isScanning.listen((scanning) {
+      if (mounted && isScanning != scanning) {
+        setState(() {
+          isScanning = scanning;
+        });
+      }
+    });
+  }
+
+  @override
   void dispose() {
     pollTimer?.cancel();
     scanSubscription?.cancel();
+    isScanningSubscription?.cancel();
     notifySubscription?.cancel();
     connStateSubscription?.cancel();
     connectedDevice?.disconnect();
     super.dispose();
   }
 
+  void _clearTelemetryOnDisconnect({String statusText = 'Bağlantı Kesildi'}) {
+    pollTimer?.cancel();
+    _rxBuffer.clear();
+    if (!mounted) return;
+    setState(() {
+      isConnected = false;
+      _isConnecting = false;
+      connectedDevice = null;
+      connectedDeviceName = 'Bağlı Değil';
+      detectedBmsType = statusText;
+      notifyChar = null;
+      writeChar = null;
+      // Tüm veriler sıfırlanır (temiz ekran)
+      soc = 0;
+      voltageV = 0.0;
+      currentA = 0.0;
+      powerW = 0.0;
+      cellTempC = 0.0;
+      boxTempC = 0.0;
+      soh = 0;
+      cycleCount = 0;
+      showCycleCount = false;
+      powerOutputEnabled = false;
+    });
+  }
+
   Future<void> _scanAndConnect() async {
-    if (isScanning) return;
+    if (isScanning || _isConnecting) return;
     if (isConnected && connectedDevice != null) {
       await connectedDevice!.disconnect();
       return;
@@ -340,6 +383,9 @@ class _BmsHomePageState extends State<BmsHomePage> {
 
       if (adapterState != BluetoothAdapterState.on) {
         if (mounted) {
+          setState(() {
+            isScanning = false;
+          });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
@@ -365,10 +411,12 @@ class _BmsHomePageState extends State<BmsHomePage> {
         return;
       }
 
-      // 2. Bağlı cihaz yoksa normal tarama başlat
-      await FlutterBluePlus.startScan(timeout: const Duration(seconds: 8));
-      scanSubscription?.cancel();
+      // 2. Eski taramayı ve dinleyiciyi temizle, yeni tarama başlat
+      await FlutterBluePlus.stopScan();
+      await scanSubscription?.cancel();
+
       scanSubscription = FlutterBluePlus.scanResults.listen((results) async {
+        if (_isConnecting || isConnected) return;
         for (final r in results) {
           final serviceUuids = r.advertisementData.serviceUuids
               .map((u) => u.toString().toLowerCase())
@@ -378,43 +426,42 @@ class _BmsHomePageState extends State<BmsHomePage> {
           final hasJk = serviceUuids.any((u) => u.contains('ffe0'));
           final name = r.device.platformName;
 
-          if (hasJbd || hasJk || name.contains('5733') || name.toUpperCase().contains('JK')) {
+          if (hasJbd ||
+              hasJk ||
+              name.contains('5733') ||
+              name.toUpperCase().contains('JK')) {
+            _isConnecting = true;
+            await scanSubscription?.cancel();
             await FlutterBluePlus.stopScan();
             await _connectToDevice(r.device, hasJk);
             break;
           }
         }
       });
+
+      await FlutterBluePlus.startScan(timeout: const Duration(seconds: 8));
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Tarama hatası: $e')),
-        );
-      }
-    } finally {
       if (mounted) {
         setState(() {
           isScanning = false;
+          _isConnecting = false;
         });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Tarama hatası: $e')),
+        );
       }
     }
   }
 
   Future<void> _connectToDevice(BluetoothDevice device, bool hintJk) async {
+    _isConnecting = true;
     try {
       await device.connect(license: License.free);
 
       connStateSubscription?.cancel();
       connStateSubscription = device.connectionState.listen((state) {
-        if (state == BluetoothConnectionState.disconnected && mounted) {
-          pollTimer?.cancel();
-          setState(() {
-            isConnected = false;
-            connectedDeviceName = 'Bağlı Değil';
-            detectedBmsType = 'Bağlantı Kesildi';
-            notifyChar = null;
-            writeChar = null;
-          });
+        if (state == BluetoothConnectionState.disconnected) {
+          _clearTelemetryOnDisconnect();
         }
       });
 
@@ -483,6 +530,8 @@ class _BmsHomePageState extends State<BmsHomePage> {
       setState(() {
         connectedDevice = device;
         isConnected = true;
+        isScanning = false;
+        _isConnecting = false;
         isJkBms = detectedJk;
         notifyChar = foundNotify;
         writeChar = foundWrite;
@@ -499,7 +548,11 @@ class _BmsHomePageState extends State<BmsHomePage> {
         });
       }
     } catch (e) {
+      _isConnecting = false;
       if (mounted) {
+        setState(() {
+          isScanning = false;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Bağlantı hatası: $e')),
         );
@@ -534,6 +587,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
       if (bytes[1] == 0x03 && bytes[2] == 0x00) {
         final rawVoltage = bd.getUint16(4, Endian.big); // 10mV biriminde
         final rawCurrent = bd.getInt16(6, Endian.big); // 10mA biriminde (işaretli)
+        final rawCycles = bd.getUint16(12, Endian.big); // Döngü sayısı
         final rawSoc = bytes[23];
         final mosByte = bytes[24];
         final ntcCount = bytes[26];
@@ -556,6 +610,10 @@ class _BmsHomePageState extends State<BmsHomePage> {
         final dischargeOn = (mosByte & 0x02) != 0; // Bit 1: Discharge MOS
         final chargeOn = (mosByte & 0x01) != 0; // Bit 0: Charge MOS
 
+        // Batarya sağlığını (SOH) döngü sayısına bağla (500 döngü ≈ %80)
+        final calculatedSoh =
+            (100 - (rawCycles / 500.0 * 20.0)).round().clamp(0, 100);
+
         // Şarj akımı varsa (a > 0.2A) ve MOSFET'lerden biri kapalıysa ikisini de aç
         if (a > 0.2 && (!dischargeOn || !chargeOn)) {
           _togglePower(true);
@@ -567,6 +625,8 @@ class _BmsHomePageState extends State<BmsHomePage> {
             currentA = a;
             powerW = (v * a).abs();
             soc = rawSoc.clamp(0, 100);
+            cycleCount = rawCycles;
+            soh = calculatedSoh;
             cellTempC = tCell;
             boxTempC = tBox;
             powerOutputEnabled = dischargeOn && chargeOn;
@@ -583,7 +643,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
     debugPrint('JK RX (${chunk.length} bayt)');
   }
 
-  // Güç Giriş / Çıkış (Charge + Discharge MOS) Aç / Kapat
+  // Güç Giriş / Çıkış (Charge + Discharge MOS) Aç / Kapat (Durum mesajı kaldırıldı)
   Future<void> _togglePower(bool value) async {
     setState(() {
       powerOutputEnabled = value;
@@ -600,19 +660,6 @@ class _BmsHomePageState extends State<BmsHomePage> {
       try {
         await writeChar!.write(cmd, withoutResponse: true);
       } catch (_) {}
-    }
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            value
-                ? 'Batarya güç giriş/çıkışı AÇILDI'
-                : 'Batarya güç giriş/çıkışı KAPATILDI',
-          ),
-          duration: const Duration(seconds: 2),
-        ),
-      );
     }
   }
 
@@ -742,25 +789,13 @@ class _BmsHomePageState extends State<BmsHomePage> {
                           ),
                         ),
                         Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '%$soc',
-                                style: const TextStyle(
-                                  fontSize: 42,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              Text(
-                                '${voltageV.toStringAsFixed(1)} V  •  ${currentA.toStringAsFixed(1)} A',
-                                style: const TextStyle(
-                                  color: Colors.white60,
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ],
+                          child: Text(
+                            '%$soc',
+                            style: const TextStyle(
+                              fontSize: 42,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ],
@@ -784,11 +819,22 @@ class _BmsHomePageState extends State<BmsHomePage> {
                   icon: Icons.bolt_rounded,
                   color: Colors.amberAccent,
                 ),
-                _metricCard(
-                  title: 'Batarya Sağlığı',
-                  value: '%$soh',
-                  icon: Icons.favorite_rounded,
-                  color: Colors.greenAccent,
+                GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      showCycleCount = !showCycleCount;
+                    });
+                  },
+                  child: _metricCard(
+                    title: showCycleCount ? 'Döngü Sayısı' : 'Batarya Sağlığı',
+                    value: showCycleCount ? '$cycleCount' : '%$soh',
+                    icon: showCycleCount
+                        ? Icons.loop_rounded
+                        : Icons.favorite_rounded,
+                    color: showCycleCount
+                        ? const Color(0xFF38BDF8)
+                        : Colors.greenAccent,
+                  ),
                 ),
                 _metricCard(
                   title: 'Hücre Sıcaklığı',
