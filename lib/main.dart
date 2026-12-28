@@ -278,6 +278,8 @@ class BmsHomePage extends StatefulWidget {
 }
 
 class _BmsHomePageState extends State<BmsHomePage> {
+  static const String appVersion = 'V1.0';
+
   int soc = 0; // Şarj Yüzdesi (%)
   double voltageV = 0.0; // Toplam Voltaj (V)
   double currentA = 0.0; // Akım (A)
@@ -312,7 +314,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
   void initState() {
     super.initState();
     isScanningSubscription = FlutterBluePlus.isScanning.listen((scanning) {
-      if (mounted && isScanning != scanning) {
+      if (mounted && isScanning != scanning && !_isConnecting) {
         setState(() {
           isScanning = scanning;
         });
@@ -337,6 +339,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
     if (!mounted) return;
     setState(() {
       isConnected = false;
+      isScanning = false;
       _isConnecting = false;
       connectedDevice = null;
       connectedDeviceName = 'Bağlı Değil';
@@ -366,6 +369,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
 
     setState(() {
       isScanning = true;
+      detectedBmsType = 'Arıyor...';
     });
 
     try {
@@ -385,6 +389,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
         if (mounted) {
           setState(() {
             isScanning = false;
+            detectedBmsType = 'Bekleniyor';
           });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -430,7 +435,15 @@ class _BmsHomePageState extends State<BmsHomePage> {
               hasJk ||
               name.contains('5733') ||
               name.toUpperCase().contains('JK')) {
-            _isConnecting = true;
+            if (mounted) {
+              setState(() {
+                _isConnecting = true;
+                isScanning = true;
+                detectedBmsType = 'Bağlanıyor...';
+              });
+            } else {
+              _isConnecting = true;
+            }
             await scanSubscription?.cancel();
             await FlutterBluePlus.stopScan();
             await _connectToDevice(r.device, hasJk);
@@ -445,6 +458,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
         setState(() {
           isScanning = false;
           _isConnecting = false;
+          detectedBmsType = 'Bağlantı Hatası';
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Tarama hatası: $e')),
@@ -454,7 +468,16 @@ class _BmsHomePageState extends State<BmsHomePage> {
   }
 
   Future<void> _connectToDevice(BluetoothDevice device, bool hintJk) async {
-    _isConnecting = true;
+    if (mounted) {
+      setState(() {
+        _isConnecting = true;
+        isScanning = true;
+        detectedBmsType = 'Bağlanıyor...';
+      });
+    } else {
+      _isConnecting = true;
+    }
+
     try {
       await device.connect(license: License.free);
 
@@ -552,6 +575,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
       if (mounted) {
         setState(() {
           isScanning = false;
+          detectedBmsType = 'Bağlantı Hatası';
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Bağlantı hatası: $e')),
@@ -623,7 +647,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
           setState(() {
             voltageV = v;
             currentA = a;
-            powerW = (v * a).abs();
+            powerW = v * a; // İşaretli güç (+ şarj / - deşarj)
             soc = rawSoc.clamp(0, 100);
             cycleCount = rawCycles;
             soh = calculatedSoh;
@@ -643,13 +667,15 @@ class _BmsHomePageState extends State<BmsHomePage> {
     debugPrint('JK RX (${chunk.length} bayt)');
   }
 
-  // Güç Giriş / Çıkış (Charge + Discharge MOS) Aç / Kapat (Durum mesajı kaldırıldı)
+  // Güç Giriş / Çıkış (Charge + Discharge MOS) Aç / Kapat
   Future<void> _togglePower(bool value) async {
+    if (!isConnected) return; // Bağlantı yoksa işlem yapma
+
     setState(() {
       powerOutputEnabled = value;
     });
 
-    if (isConnected && !isJkBms && writeChar != null) {
+    if (!isJkBms && writeChar != null) {
       // JBD/XR MOS Kontrol: 0x00 ikisi açık, 0x03 ikisi kapalı (giriş + çıkış)
       final mosValue = value ? 0x00 : 0x03;
       final checksum = (0x10000 - (0xE1 + 0x02 + 0x00 + mosValue)) & 0xFFFF;
@@ -665,6 +691,8 @@ class _BmsHomePageState extends State<BmsHomePage> {
 
   @override
   Widget build(BuildContext context) {
+    final bool busy = isScanning || _isConnecting;
+
     return Scaffold(
       backgroundColor: const Color(0xFF0B1220),
       appBar: AppBar(
@@ -699,8 +727,8 @@ class _BmsHomePageState extends State<BmsHomePage> {
         ),
         actions: [
           TextButton.icon(
-            onPressed: _scanAndConnect,
-            icon: isScanning
+            onPressed: busy ? null : _scanAndConnect,
+            icon: busy
                 ? const SizedBox(
                     width: 16,
                     height: 16,
@@ -715,7 +743,7 @@ class _BmsHomePageState extends State<BmsHomePage> {
                         : const Color(0xFF38BDF8),
                   ),
             label: Text(
-              isConnected ? 'Bağlı' : (isScanning ? 'Arıyor...' : 'Bağlan'),
+              isConnected ? 'Bağlı' : (busy ? 'Arıyor...' : 'Bağlan'),
               style: TextStyle(
                 color: isConnected ? Colors.greenAccent : Colors.white,
               ),
@@ -857,9 +885,11 @@ class _BmsHomePageState extends State<BmsHomePage> {
                 color: const Color(0xFF1E293B),
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
-                  color: powerOutputEnabled
-                      ? Colors.greenAccent.withValues(alpha: 0.4)
-                      : Colors.redAccent.withValues(alpha: 0.4),
+                  color: !isConnected
+                      ? Colors.white12
+                      : (powerOutputEnabled
+                          ? Colors.greenAccent.withValues(alpha: 0.4)
+                          : Colors.redAccent.withValues(alpha: 0.4)),
                 ),
               ),
               child: Row(
@@ -869,30 +899,36 @@ class _BmsHomePageState extends State<BmsHomePage> {
                     children: [
                       Icon(
                         Icons.power_settings_new_rounded,
-                        color: powerOutputEnabled
-                            ? Colors.greenAccent
-                            : Colors.redAccent,
+                        color: !isConnected
+                            ? Colors.white38
+                            : (powerOutputEnabled
+                                ? Colors.greenAccent
+                                : Colors.redAccent),
                         size: 28,
                       ),
                       const SizedBox(width: 12),
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
+                          Text(
                             'Güç Giriş / Çıkış',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.bold,
-                              color: Colors.white,
+                              color: isConnected ? Colors.white : Colors.white54,
                             ),
                           ),
                           Text(
-                            powerOutputEnabled ? 'Açık' : 'Kapalı',
+                            !isConnected
+                                ? 'Bağlantı Yok'
+                                : (powerOutputEnabled ? 'Açık' : 'Kapalı'),
                             style: TextStyle(
                               fontSize: 13,
-                              color: powerOutputEnabled
-                                  ? Colors.greenAccent
-                                  : Colors.redAccent,
+                              color: !isConnected
+                                  ? Colors.white38
+                                  : (powerOutputEnabled
+                                      ? Colors.greenAccent
+                                      : Colors.redAccent),
                             ),
                           ),
                         ],
@@ -900,11 +936,20 @@ class _BmsHomePageState extends State<BmsHomePage> {
                     ],
                   ),
                   Switch(
-                    value: powerOutputEnabled,
+                    value: isConnected ? powerOutputEnabled : false,
                     activeColor: Colors.greenAccent,
-                    onChanged: _togglePower,
+                    onChanged: isConnected ? _togglePower : null,
                   ),
                 ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            const Text(
+              'AGL Savunma • $appVersion',
+              style: TextStyle(
+                color: Colors.white38,
+                fontSize: 11,
+                letterSpacing: 1,
               ),
             ),
           ],
